@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nim-llm
+  namespace: sagdesai-restricted
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nim-llm
+  template:
+    metadata:
+      labels:
+        app: nim-llm
+    spec:
+      imagePullSecrets:
+        - name: ngc-regcred
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
+      containers:
+        - name: nim
+          image: nvcr.io/nim/meta/llama-3.1-8b-instruct:latest
+          env:
+            - name: ACCEPT_EULA
+              value: "Y"
+            - name: NGC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ngc-api-key
+                  key: NGC_API_KEY
+            - name: NIM_CACHE_DIR
+              value: /opt/nim/.cache
+          ports:
+            - containerPort: 8000
+              name: http
+            - containerPort: 8001
+              name: grpc
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+              cpu: "2"
+              memory: "16Gi"
+            limits:
+              nvidia.com/gpu: "1"
+              cpu: "4"
+              memory: "32Gi" # Increased to prevent OOM during loading
+          
+          # --- THE FIX IS HERE ---
+          startupProbe:
+            httpGet:
+              path: /v1/health/ready
+              port: 8000
+            # Check every 10s, fail after 60 tries = 10 Minutes allowed for download
+            failureThreshold: 60
+            periodSeconds: 10
+            
+          livenessProbe:
+            httpGet:
+              path: /v1/health/live
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            
+          readinessProbe:
+            httpGet:
+              path: /v1/health/ready
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+
+          volumeMounts:
+            - name: nim-cache
+              mountPath: /opt/nim/.cache
+      volumes:
+        - name: nim-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nim-llm
+  namespace: sagdesai-restricted
+spec:
+  selector:
+    app: nim-llm
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+    - name: grpc
+      port: 8001
+      targetPort: 8001
+  type: ClusterIP
